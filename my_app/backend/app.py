@@ -330,12 +330,12 @@ def index():
 @api_error_handler
 def initialize_session():
     """
-    Inicializálja a felhasználói sessiont a Postgres DB alapján.
+    Új, hitelesítés nélküli vendég session inicializálása.
     """
     data = request.get_json() or {}
     client_id_from_request = data.get("client_id")
 
-    # JAVÍTÁS: Ha üres, null vagy a JS-ből érkező "undefined" string, generálunk egy újat
+    # Ha üres, null vagy a JS-ből érkező "undefined" string, generálunk
     if (
         not client_id_from_request
         or client_id_from_request == "undefined"
@@ -530,78 +530,10 @@ def handle_login(user_service):
     except ValueError as e:
         return jsonify({"status": str(e)}), 200
 
-    if state["status"] == "CONFLICT":
-        target_user = state["target_user"]
-        guest_user = state["guest_user"]
+    return finalize_auth_state_response(state, user_service)
 
-        if target_user:
-            session["pending_target_user_id"] = str(target_user.id)
 
-        target_phase = PhaseState.CONFLICT
-        if guest_user and guest_user.current_game_state:
-            raw_game = guest_user.current_game_state
-            game = (
-                Game.deserialize(raw_game)
-                if isinstance(raw_game, (dict, str))
-                else raw_game
-            )
-
-            game.target_phase = target_phase
-            guest_user.current_game_state = game.serialize()
-            flag_modified(guest_user, "current_game_state")
-            user_service.db.commit()
-
-        return (
-            jsonify(
-                {
-                    "status": state["status"],
-                    "game_state": {"target_phase": target_phase.value},
-                    "conflict_data": {
-                        "existing_user": {
-                            "balance": target_user.tokens if target_user else 0,
-                        },
-                        "current_session": {
-                            "balance": guest_user.tokens if guest_user else 0,
-                        },
-                    },
-                }
-            ),
-            200,
-        )
-
-    user = state["user"]
-    session["user_id"] = str(user.id)
-
-    raw_game = getattr(user, "current_game_state", None)
-    if raw_game:
-        game = (
-            Game.deserialize(raw_game)
-            if isinstance(raw_game, (dict, str))
-            else raw_game
-        )
-    else:
-        # Biztonsági fallback, ha valamiért üres lenne
-        game = Game()
-
-    game.target_phase = PhaseState.BETTING
-    user.current_game_state = game.serialize()
-    user_service.db.commit()
-
-    return (
-        jsonify(
-            {
-                "status": "success",
-                "game_state": GameSerializer.serialize_by_context(game, request.path),
-                "current_tokens": user.tokens,
-                "is_guest": user.is_guest,
-                "username": user.user_name,
-                "client_id": user.client_id,
-            }
-        ),
-        200,
-    )
-
-# 21
+# 0/5
 @app.route("/api/reset_password/<token>", methods=["POST"])
 @api_error_handler
 @with_user_service
@@ -633,70 +565,77 @@ def reset_password(token, user_service):
 
     # II. User/ek ellenőrzése
     # jelenlegi
-    curr_user_id = session.get("user_id")
-    curr_user = None
+    current_user_id = session.get("user_id")
 
-    if curr_user_id:
-        curr_user = (
-            user_service.db.query(User).filter_by(client_id=curr_user_id).first()
+    try:
+        state = user_service.resolve_session_and_game_on_auth(
+            target_user, current_user_id
         )
+    except ValueError as e:
+        return jsonify({"status": str(e)}), 200
 
-    raw_game = getattr(target_user, "current_game_state", None)
+    return finalize_auth_state_response(
+        state,
+        user_service,
+        extra_payload={"game_state_hint": "PASSWORD_SUCCESSFULLY_CHANGED"},
+    )
+
+
+# 0/6
+@app.route("/api/forgot_password", methods=["POST"])
+@limiter.limit(
+    "5 per minute",
+    key_func=lambda: request.get_json().get("identifier", get_remote_address()),
+)
+@api_error_handler
+@with_user_service
+def forgot_password(user_service):
+    data = request.get_json() or {}
+    identifier = data.get("identifier")
+
+    user = user_service.get_user_by_identifier(identifier)
+
+    raw_game = getattr(user, "current_game_state", None)
+
+    has_game_state = raw_game is not None and raw_game != {}
     if isinstance(raw_game, dict):
         game = Game.deserialize(raw_game)
     else:
         game = Game()
 
-    if curr_user and str(target_user.id) != str(curr_user.id):
-        session["pending_target_user_id"] = str(target_user.id)
-        conflict_game_state = GameSerializer.serialize_by_context(
-            game, "handle_conflict"
-        )
-        conflict_game_state["target_phase"] = "CONFLICT"
+    if not has_game_state:
+        game.clear_up()
+        game.deck = [None] * TOTAL_INITIAL_CARDS
+        user.current_game_state = game.serialize()
+        flag_modified(user, "current_game_state")
 
-        return (
-            jsonify(
-                {
-                    "status": "CONFLICT",
-                    "game_state": conflict_game_state,
-                    "conflict_data": {
-                        "existing_user": {"balance": target_user.tokens},
-                        "current_session": {"balance": curr_user.tokens},
-                        "target_user_id": str(target_user.id),
-                    },
-                    "current_tokens": curr_user.tokens,
-                    "is_guest": curr_user.is_guest,
-                    "username": curr_user.user_name,
-                }
-            ),
-            200,
-        )
+    db.session.commit()
 
-    # Ha nincs konfliktus (ugyanaz a user), folytatódik a sima mentés...
-    active_user = target_user
-    active_user.is_guest = False
-    session["user_id"] = str(active_user.id)
-    session.permanent = True
-    user_service.db.commit()
+    try:
+        serializer = URLSafeTimedSerializer(app.config["SECRET_KEY"])
+        token = serializer.dumps(identifier, salt="password-reset-salt")
+    except:
+        return jsonify({"status": "IC"}), 200
 
     return (
         jsonify(
             {
                 "status": "success",
-                "current_tokens": active_user.tokens,
-                "is_guest": active_user.is_guest,
-                "username": active_user.user_name,
-                "game_state": GameSerializer.serialize_by_context(game, "bet"),
-                "game_state_hint": "PASSWORD_SUCCESSFULLY_CHANGED",
-                "client_id": active_user.client_id,
+                "current_tokens": INITIAL_TOKENS,
+                "is_guest": user.is_guest,
+                "game_state": {
+                    "target_phase": PhaseState.FORGOT_PASSWORD.value,
+                    "deck_len": game.get_deck_len(),
+                },
+                "token": token,
+                "client_id": user.client_id,
             }
         ),
         200,
     )
 
 
-
-# 0/5
+# 0/7
 @app.route("/api/handle_conflict", methods=["POST"])
 @api_error_handler
 @with_user_service
@@ -750,8 +689,6 @@ def handle_conflict(user_service):
         ),
         200,
     )
-
-
 
 
 # 1
@@ -1281,63 +1218,7 @@ def clear_game_state(user, game):
     )
 
 
-# 20
-@app.route("/api/forgot_password", methods=["POST"])
-@limiter.limit(
-    "5 per minute",
-    key_func=lambda: request.get_json().get("identifier", get_remote_address()),
-)
-@api_error_handler
-@with_user_service
-def forgot_password(user_service):
-    data = request.get_json() or {}
-    identifier = data.get("identifier")
-
-    user = user_service.get_user_by_identifier(identifier)
-
-    raw_game = getattr(user, "current_game_state", None)
-
-    has_game_state = raw_game is not None and raw_game != {}
-    if isinstance(raw_game, dict):
-        game = Game.deserialize(raw_game)
-    else:
-        game = Game()
-
-    if not has_game_state:
-        game.clear_up()
-        game.deck = [None] * TOTAL_INITIAL_CARDS
-        user.current_game_state = game.serialize()
-        flag_modified(user, "current_game_state")
-
-    db.session.commit()
-
-    try:
-        serializer = URLSafeTimedSerializer(app.config["SECRET_KEY"])
-        token = serializer.dumps(identifier, salt="password-reset-salt")
-    except:
-        return jsonify({"status": "IC"}), 200
-
-    return (
-        jsonify(
-            {
-                "status": "success",
-                "current_tokens": INITIAL_TOKENS,
-                "is_guest": user.is_guest,
-                "game_state": {
-                    "target_phase": PhaseState.FORGOT_PASSWORD.value,
-                    "deck_len": game.get_deck_len(),
-                },
-                "token": token,
-                "client_id": user.client_id,
-            }
-        ),
-        200,
-    )
-
-
-
-
-# 23 dedicated cron
+# 19 dedicated cron
 @app.route("/api/cron/cleanup-guests", methods=["GET"])
 @with_user_service
 def cron_cleanup_guests(user_service):
@@ -1363,7 +1244,7 @@ def cron_cleanup_guests(user_service):
         return jsonify({"status": "error", "message": str(e)}), 500
 
 
-# 24
+# 20
 @app.route("/api/update_username", methods=["POST"])
 @api_error_handler
 @with_user_service
@@ -1409,7 +1290,7 @@ def update_username(user_service):
     )
 
 
-# 25
+# 21
 @app.route("/error_page", methods=["GET"])
 def error_page():
     return render_template("error.html")
