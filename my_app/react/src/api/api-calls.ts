@@ -1,4 +1,9 @@
-import type { ErrorResponse, SessionInitResponse } from "../types/game-types";
+import type {
+  ErrorResponse,
+  LoginPayload,
+  RegisterPayload,
+  SessionInitResponse,
+} from "../types/game-types";
 import { v4 as uuidv4 } from "uuid";
 
 export async function initializeSessionAPI(): Promise<SessionInitResponse> {
@@ -31,18 +36,12 @@ export async function checkSessionAPI() {
   return await callApiEndpoint("/api/check_session", "POST", {});
 }
 
-export async function setAuth(
-  email: string,
-  username: string,
-  password: string,
-  isLogIn: boolean,
-) {
-  return await callApiEndpoint("/api/handle_auth", "POST", {
-    email: email,
-    username: username,
-    password: password,
-    is_login: isLogIn,
-  });
+export async function setLogin(payload: LoginPayload) {
+  return await callApiEndpoint("/api/login", "POST", payload);
+}
+
+export async function setRegister(payload: RegisterPayload) {
+  return await callApiEndpoint("/api/register", "POST", payload);
 }
 
 export async function updateUsername(username: string) {
@@ -51,10 +50,13 @@ export async function updateUsername(username: string) {
   });
 }
 
-export async function handleConflictAPI(version_new: boolean, target_user_id: string) {
+export async function handleConflictAPI(
+  version_new: boolean,
+  target_user_id: string,
+) {
   return await callApiEndpoint(`/api/handle_conflict`, "POST", {
     version_new: version_new,
-    target_user_id: target_user_id
+    target_user_id: target_user_id,
   });
 }
 

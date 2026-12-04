@@ -20,7 +20,8 @@ import {
   type HttpError,
   initializeSessionAPI,
   recoverGameState,
-  setAuth,
+  setLogin,
+  setRegister,
   setBet,
   setForgotPasswordSubmit,
   setRestart,
@@ -35,6 +36,8 @@ import type {
   GameState,
   GameStateData,
   GameStateMachineHookResult,
+  LoginPayload,
+  RegisterPayload,
   SessionInitResponse,
 } from "../types/game-types";
 import {
@@ -196,51 +199,27 @@ export function useGameStateMachine(): GameStateMachineHookResult {
     }
   }, [handleApiAction, transitionToState]);
 
-  const handleAuth = useCallback(
+  const handleLogin = useCallback(
     async (
-      email: string,
-      username: string,
+      identifier: string,
       password: string,
-      isLogIn: boolean,
     ): Promise<{ status: string } | void> => {
-      if (isLogIn && (!email || email.trim() === "")) {
+      if (!identifier || identifier.trim() === "") {
         throw new Error("Email or Username is required");
-      }
-
-      // Ha regisztráció van, mindkettő külön-külön kötelező
-      if (!isLogIn) {
-        if (!email || email.trim() === "") {
-          throw new Error("Email is required");
-        }
-        if (!username || username.trim() === "") {
-          throw new Error("Username is required");
-        }
       }
 
       if (!password) {
         throw new Error("Password is required");
       }
-      if (!isLogIn && !validatePasswordStrength(password)) {
-        throw new Error(
-          "At least 8 characters long upper & lower case & nums required",
-        );
-      }
-
-      if (
-        (email && email.length > MAX_EMAIL_LENGTH) ||
-        (username && username.length > MAX_USERNAME_LENGTH) ||
-        (password && password.length > MAX_PASSWORD_LENGTH)
-      ) {
-        showAuthError(AuthError.INVALID_CREDENTIALS);
-        return { status: "IC" };
-      }
 
       let resultStatus = "success";
 
       await executeAsyncAction(async () => {
-        const data = await handleApiAction(() =>
-          setAuth(email, username, password, isLogIn),
-        );
+        const payload: LoginPayload = {
+          identifier: identifier.trim(),
+          password,
+        };
+        const data = await handleApiAction(() => setLogin(payload));
 
         const resData = data as {
           status?: string;
@@ -266,6 +245,89 @@ export function useGameStateMachine(): GameStateMachineHookResult {
             transitionToState(response?.target_phase as GameState, response);
           }
           return;
+        }
+
+        const response = extractGameStateData(data);
+        if (!response) return;
+
+        if (resData && typeof resData.is_guest === "boolean") {
+          dispatch({ type: "SET_IS_GUEST", payload: resData.is_guest });
+        }
+        if (response.username) {
+          dispatch({ type: "SET_USERNAME", payload: response.username });
+        }
+
+        if (resData.client_id) {
+          localStorage.setItem("cid", resData.client_id);
+        }
+
+        transitionToState(response?.target_phase as GameState, response);
+      });
+
+      return { status: resultStatus };
+    },
+    [executeAsyncAction, handleApiAction, transitionToState],
+  );
+
+  const handleRegister = useCallback(
+    async (
+      email: string,
+      username: string,
+      password: string,
+    ): Promise<{ status: string } | void> => {
+      if (!email || email.trim() === "") {
+        throw new Error("Email is required");
+      }
+      if (!username || username.trim() === "") {
+        throw new Error("Username is required");
+      }
+
+      if (!password) {
+        throw new Error("Password is required");
+      }
+      if (!validatePasswordStrength(password)) {
+        throw new Error(
+          "At least 8 characters long upper & lower case & nums required",
+        );
+      }
+
+      if (
+        (email && email.length > MAX_EMAIL_LENGTH) ||
+        (username && username.length > MAX_USERNAME_LENGTH) ||
+        (password && password.length > MAX_PASSWORD_LENGTH)
+      ) {
+        showAuthError(AuthError.INVALID_CREDENTIALS);
+        return { status: "IC" };
+      }
+
+      let resultStatus = "success";
+
+      await executeAsyncAction(async () => {
+        const payload: RegisterPayload = {
+          email: email.trim(),
+          username: username.trim(),
+          password: password,
+        };
+        const data = await handleApiAction(() => setRegister(payload));
+
+        const resData = data as {
+          status?: string;
+          is_guest?: boolean;
+          username?: string;
+          client_id?: string;
+        };
+        if (
+          resData &&
+          (resData.status === "IC" ||
+            resData.status === "UAE" ||
+            resData.status === "IU")
+        ) {
+          resultStatus = resData.status;
+          return;
+        }
+
+        if (resData.client_id) {
+          localStorage.setItem("cid", resData.client_id);
         }
 
         const response = extractGameStateData(data);
@@ -333,7 +395,11 @@ export function useGameStateMachine(): GameStateMachineHookResult {
         const data = await handleApiAction(() =>
           handleConflictAPI(version_new, targetUserId),
         );
-        const resData = data as { status?: string; is_guest?: boolean; client_id?: string };
+        const resData = data as {
+          status?: string;
+          is_guest?: boolean;
+          client_id?: string;
+        };
         if (resData && resData.status === "IC") {
           resultStatus = resData.status;
           return;
@@ -348,11 +414,14 @@ export function useGameStateMachine(): GameStateMachineHookResult {
         }
         const response = extractGameStateData(data);
         if (!response) return;
-        
-        dispatch({
-          type: 'SET_DECK_LEN',
-          payload: response.deck_len ?? null
-        });
+
+        if (response && response.deck_len) {
+          dispatch({
+            type: "SET_DECK_LEN",
+            payload: response.deck_len ?? null,
+          });
+        }
+
         transitionToState(response?.target_phase as GameState, response);
       });
 
@@ -429,6 +498,7 @@ export function useGameStateMachine(): GameStateMachineHookResult {
           is_guest?: boolean;
           username?: string;
           conflict_data?: ConflictDetails;
+          client_id?: string;
         };
         if (resData && resData.status === "IC") {
           resultStatus = resData.status;
@@ -465,6 +535,16 @@ export function useGameStateMachine(): GameStateMachineHookResult {
         }
 
         if (!response) return;
+        if (response.username) {
+          dispatch({ type: "SET_USERNAME", payload: response.username });
+        }
+        if (resData && typeof resData.is_guest === "boolean") {
+          dispatch({ type: "SET_IS_GUEST", payload: resData.is_guest });
+        }
+        if (resData.client_id) {
+          localStorage.setItem("cid", resData.client_id);
+        }
+
         transitionToState(response?.target_phase as GameState, response);
       });
 
@@ -1330,7 +1410,8 @@ export function useGameStateMachine(): GameStateMachineHookResult {
     gameState: state.gameState,
     currentGameState: state.gameState.currentGameState,
     isGuest: state.isGuest,
-    handleAuth,
+    handleLogin,
+    handleRegister,
     handleCloseNewPassCase,
     handleConflict,
     handleDoubleRequest,

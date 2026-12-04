@@ -1,13 +1,16 @@
 import { AnimatePresence, motion } from "motion/react";
+import { AuthError } from "./utilities/constants";
 import { AuthModal } from "./components/AuthModal";
 import { ConflictModal } from "./components/ConflictModal";
-import { defaultToastOptions } from "./utilities/toast-config";
 import { ErrorPage } from "./components/ErrorPage";
 import { ForgotPasswordModal } from "./components/ForgotPasswordModal";
 import { OutOfTokens } from "./components/OutOfTokens";
 import { ProfileModal } from "./components/ProfileModal";
 import { Reloading } from "./components/Reloading";
 import { Shuffling } from "./components/Shuffling";
+import { Toaster } from "react-hot-toast";
+import { defaultToastOptions } from "./utilities/toast-config";
+import { showAuthError } from "./utilities/utils";
 import { useGameStateMachine } from "./hooks/useGameStateMachine";
 import { useState } from "react";
 import Betting from "./components/Betting";
@@ -25,7 +28,6 @@ import SplitPlayDoubleDisabledButtons from "./components/SplitPlayDoubleDisabled
 import SplitPlayerDealerMasked from "./components/SplitPlayerDealerMasked";
 import SplitPlayers from "./components/SplitPlayers";
 import SplitWinner from "./components/SplitWinner";
-import toast, { Toaster } from "react-hot-toast";
 import UniqueBetBank from "./components/UniqueBetBank";
 import Winner from "./components/Winner";
 
@@ -34,7 +36,8 @@ function App() {
   const [isProfileOpen, setIsProfileOpen] = useState(false);
   const {
     gameState,
-    handleAuth,
+    handleLogin,
+    handleRegister,
     handleCloseNewPassCase,
     handleConflict,
     handleDoubleRequest,
@@ -88,10 +91,7 @@ function App() {
       handleCloseNewPassCase();
       return result;
     }
-    toast("Password successfully changed!", {
-      duration: 3000,
-      id: "password-changed-toast",
-    });
+    showAuthError(AuthError.PASSWORD_CHANGED);
   };
 
   return (
@@ -101,7 +101,8 @@ function App() {
         {isAuthOpen && (
           <AuthModal
             onClose={() => setIsAuthOpen(false)}
-            onAuthSubmit={handleAuth}
+            onLogin={handleLogin}
+            onRegister={handleRegister}
             onHandleForgotPassword={handleForgotPassword}
           />
         )}

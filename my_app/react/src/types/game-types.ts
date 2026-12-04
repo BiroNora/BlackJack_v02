@@ -21,6 +21,17 @@ export type GameState =
   | "FORGOT_PASSWORD"
   | "CONFLICT";
 
+export type LoginPayload = {
+  identifier: string;
+  password: string;
+};
+
+export type RegisterPayload = {
+  email: string;
+  username: string;
+  password: string;
+};
+
 export interface GameStateData {
   currentGameState: GameState;
   player: PlayerData;
@@ -117,16 +128,22 @@ export type GameStateMachineHookResult = {
     newData?: Partial<GameStateData>,
   ) => void;
   handleSkipAuth: () => Promise<void>;
-  handleAuth: (
+  handleLogin: (
+    identifier: string,
+    password: string,
+  ) => Promise<{ status: string } | void>;
+  handleRegister: (
     email: string,
     username: string,
     password: string,
-    isLogIn: boolean,
   ) => Promise<{ status: string } | void>;
   handleUpdateUsername: (
     username: string,
   ) => Promise<{ status: string } | void>;
-  handleConflict: (version_new: boolean, target_user_id: string) => Promise<{ status: string } | void>;
+  handleConflict: (
+    version_new: boolean,
+    target_user_id: string,
+  ) => Promise<{ status: string } | void>;
   handleCloseNewPassCase: () => void;
   handleForgotPassword: (
     identifier: string,
