@@ -7,8 +7,9 @@ from typing import Any, Dict
 
 from my_app.backend.hand_state import HandState
 from my_app.backend.phase_state import PhaseState
-from my_app.backend.utils import BJ_IMMEDIATE_STOP, TOTAL_INITIAL_CARDS
+from my_app.backend.constans import BJ_IMMEDIATE_STOP, TOTAL_INITIAL_CARDS
 from my_app.backend.winner_state import WinnerState
+
 
 class Game:
     NONE = 0
@@ -240,7 +241,10 @@ class Game:
 
     def stand(self, has_split):
         count = self.sum(self.dealer_unmasked["hand"], False)
-        if self.sum(self.player["hand"], True) <= 21:
+        if (
+            self.sum(self.player["hand"], True) <= 21
+            and self.natural_21 not in BJ_IMMEDIATE_STOP
+        ):
             while count < 17:
                 card = self.deck.pop(0)
                 self.dealer_unmasked["hand"].append(card)
@@ -262,13 +266,16 @@ class Game:
         natural_21_scenario = self.dealer_unmasked["natural_21"]
         reward_amount = 0  # Alapértelmezett érték: 0 (veszteség)
 
-        if self.natural_21 == 1:
+        if self.natural_21 == WinnerState.BLACKJACK_PLAYER_WON:
             reward_amount = math.floor(bet * 2.5)  # Eredeti tét + 1.5x nyeremény
-        elif self.winner == 6 and natural_21_scenario != 3:
+
+        elif self.winner == WinnerState.PLAYER_WON and natural_21_scenario != 3:
             reward_amount = bet * 2  # Eredeti tét + 1x nyeremény
+
         elif (
-            self.winner == 4 and natural_21_scenario != 3
-        ) or natural_21_scenario == 2:
+            self.winner == WinnerState.PUSH
+            and natural_21_scenario != WinnerState.BLACKJACK_DEALER_WON
+        ) or natural_21_scenario == WinnerState.BLACKJACK_PUSH:
             reward_amount = bet
 
         self.set_bet_to_null()
@@ -288,7 +295,7 @@ class Game:
     def insurance_request(self):
         ins_cost = math.ceil(self.bet / 2)
 
-        if self.dealer_unmasked["natural_21"] == 3:
+        if self.dealer_unmasked["natural_21"] == WinnerState.BLACKJACK_DEALER_WON:
             bet = self.bet
             self.set_bet_to_null()
             self.set_bet_list_to_null()

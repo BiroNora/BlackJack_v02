@@ -1,7 +1,17 @@
 from typing import Any, Dict
 from my_app.backend.phase_state import PhaseState
 from my_app.backend.game import BJ_IMMEDIATE_STOP, TOTAL_INITIAL_CARDS
-from my_app.backend.utils import SHUFFLE_THRESHOLD
+from my_app.backend.constans import SHUFFLE_THRESHOLD
+
+CLIENT_BET_VIEW_PATHS = (
+    "bet",
+    "retake_bet",
+    "restart",
+    "handle_conflict",
+    "update_username",
+    "register",
+    "login",
+)
 
 
 class GameSerializer:
@@ -36,6 +46,8 @@ class GameSerializer:
             return GameSerializer.serialize_start_game(game)
         if "clear_game_state" in p:
             return GameSerializer.serialize_clear_game_state(game)
+        if "initialize_session" in p:
+            return GameSerializer.serialize_initialize_session(game)
         if "check_session" in p:
             # Ha a játékosok listája létezik vagy split van, kezeljük splitként
             if getattr(game, "players", None) or getattr(game, "split_req", 0) > 0:
@@ -55,10 +67,11 @@ class GameSerializer:
             # Alapértelmezett / tétrakási fázis fallback
             return GameSerializer.serialize_for_client_bets(game)
 
-        if any(x in p for x in ["hit"]):
+        if "forgot_password" in p:
+            return GameSerializer.serialize_forgot_password(game)
+        if "hit" in p:
             return GameSerializer.serialize_initial_and_hit_state(game)
-
-        if any(x in p for x in ["bet", "retake_bet", "restart", "handle_conflict", "update_username"]):
+        if any(fragment in p for fragment in CLIENT_BET_VIEW_PATHS):
             return GameSerializer.serialize_for_client_bets(game)
 
         return GameSerializer.serialize_for_client_init(game)
@@ -66,9 +79,19 @@ class GameSerializer:
     @staticmethod
     def serialize_for_client_init(game) -> Dict[str, Any]:
         return {
-            "deck_len": game.deck_len_init if len(game.deck) == 0 else len(game.deck),
+            "deck_len": game.deck_len_init,
             "target_phase": game.get_target_phase().value,
             "pre_phase": PhaseState.NONE.value,
+            "bet": game.bet,
+        }
+
+    @staticmethod
+    def serialize_initialize_session(game) -> Dict[str, Any]:
+        return {
+            "deck_len": TOTAL_INITIAL_CARDS,
+            "target_phase": PhaseState.BETTING.value,
+            "pre_phase": PhaseState.NONE.value,
+            "bet": game.bet,
         }
 
     @staticmethod
@@ -79,6 +102,13 @@ class GameSerializer:
             "deck_len": game.deck_len_init,
             "target_phase": PhaseState.BETTING.value,
             "pre_phase": PhaseState.NONE.value,
+        }
+
+    @staticmethod
+    def serialize_forgot_password(game) -> Dict[str, Any]:
+        return {
+            "deck_len": game.get_deck_len(),
+            "target_phase": PhaseState.FORGOT_PASSWORD.value,
         }
 
     @staticmethod
@@ -175,6 +205,7 @@ class GameSerializer:
             "bet": game.bet,
             "winner": game.winner,
             "target_phase": game.get_target_phase().value,
+            "pre_phase": game.get_pre_phase().value,
         }
 
     @staticmethod

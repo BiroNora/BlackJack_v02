@@ -1,12 +1,13 @@
 import uuid
 
 from flask_sqlalchemy import SQLAlchemy
-from my_app.backend.utils import INITIAL_TOKENS
+from my_app.backend.constans import INITIAL_TOKENS
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.sql import func
 from sqlalchemy import CheckConstraint
 
 db = SQLAlchemy()
+
 
 class User(db.Model):
     __tablename__ = "my_users"
@@ -22,7 +23,7 @@ class User(db.Model):
     password_hash = db.Column(db.String(255), nullable=True)
 
     current_game_state = db.Column(JSONB, nullable=True)
-    idempotency_key = db.Column(db.String(36), nullable=True)
+    idempotency_key = db.Column(db.String(36), unique=True, nullable=True)
     last_activity = db.Column(
         db.TIMESTAMP(timezone=True), server_default=func.now(), onupdate=func.now()
     )

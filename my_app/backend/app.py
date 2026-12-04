@@ -1,13 +1,12 @@
-from my_app.backend.utils import (
+import hmac
+
+from my_app.backend.constans import (
     ERROR_CODES,
     INITIAL_TOKENS,
     MINIMUM_BET,
     TOTAL_INITIAL_CARDS,
-    is_valid_login_input,
-    is_valid_registration_input,
 )
 import os
-import uuid
 import logging
 import math
 from functools import wraps
@@ -16,6 +15,7 @@ from flask import Flask, jsonify, render_template, request, session
 from flask_limiter import Limiter
 from flask_limiter.util import get_remote_address
 from itsdangerous import URLSafeTimedSerializer
+from my_app.backend.validators import is_valid_login_input, is_valid_registration_input
 from sqlalchemy.orm.attributes import flag_modified
 from sqlalchemy.exc import IntegrityError
 from datetime import datetime, timedelta, timezone
@@ -244,9 +244,34 @@ def api_error_handler(f):
 
 
 # =========================================================================
-# HELPER FOR login & reset_password/<token> API's
+# HELPER FOR API's
 # =========================================================================
-def finalize_auth_state_response(state, user_service, extra_payload=None):
+def _load_or_init_user_game(
+    user: User, user_service, commit_if_created: bool = False
+) -> Game:
+    raw_game = user.current_game_state
+    if raw_game:
+        return (
+            Game.deserialize(raw_game)
+            if isinstance(raw_game, (dict, str))
+            else raw_game
+        )
+
+    game = Game()
+    user.current_game_state = game.serialize()
+    flag_modified(user, "current_game_state")
+    if commit_if_created:
+        user_service.db.commit()
+    return game
+
+
+def finalize_auth_state_response(
+    state,
+    user_service,
+    extra_payload=None,
+    include_user_identity=False,
+    game_state_hint=None,
+):
     if state["status"] == "CONFLICT":
         target_user = state["target_user"]
         guest_user = state["guest_user"]
@@ -281,6 +306,8 @@ def finalize_auth_state_response(state, user_service, extra_payload=None):
                 },
             },
         }
+        if game_state_hint:
+            payload["game_state_hint"] = game_state_hint
         if extra_payload:
             payload.update(extra_payload)
         return jsonify(payload), 200
@@ -289,16 +316,7 @@ def finalize_auth_state_response(state, user_service, extra_payload=None):
     session["user_id"] = str(user.id)
     session.permanent = True
 
-    raw_game = getattr(user, "current_game_state", None)
-    if raw_game:
-        game = (
-            Game.deserialize(raw_game)
-            if isinstance(raw_game, (dict, str))
-            else raw_game
-        )
-    else:
-        game = Game()
-
+    game = _load_or_init_user_game(user, user_service, commit_if_created=False)
     game.target_phase = PhaseState.BETTING
     user.current_game_state = game.serialize()
     flag_modified(user, "current_game_state")
@@ -312,8 +330,60 @@ def finalize_auth_state_response(state, user_service, extra_payload=None):
         "username": user.user_name,
         "client_id": user.client_id,
     }
+    if include_user_identity:
+        payload["username"] = user.user_name
+        payload["client_id"] = user.client_id
+    if game_state_hint:
+        payload["game_state_hint"] = game_state_hint
     if extra_payload:
         payload.update(extra_payload)
+    return jsonify(payload), 200
+
+
+def _build_init_session_response(user: User) -> dict:
+    raw_game = user.current_game_state
+    game = (
+        Game.deserialize(raw_game)
+        if isinstance(raw_game, (dict, str))
+        else (raw_game or Game())
+    )
+
+    return {
+        "status": "success",
+        "client_id": user.client_id,
+        "tokens": user.tokens,
+        "is_guest": user.is_guest,
+        "game_state": GameSerializer.serialize_by_context(game, request.path),
+        "game_state_hint": "USER_SESSION_INITIALIZED",
+        "total_initial_cards": TOTAL_INITIAL_CARDS,
+    }
+
+
+def _build_user_success_response(
+    user: User,
+    game: Game,
+    extra_payload: dict | None = None,
+    include_user_identity: bool = False,
+    game_state_hint: str | None = None,
+) -> tuple:
+    payload = {
+        "status": "success",
+        "game_state": GameSerializer.serialize_by_context(game, request.path),
+        "current_tokens": user.tokens if user.tokens is not None else 0,
+        "is_guest": bool(user.is_guest),
+    }
+
+    if include_user_identity:
+        payload["client_id"] = user.client_id
+        if not user.is_guest and user.user_name is not None:
+            payload["username"] = user.user_name
+
+    if game_state_hint is not None:
+        payload["game_state_hint"] = game_state_hint
+
+    if extra_payload:
+        payload.update(extra_payload)
+
     return jsonify(payload), 200
 
 
@@ -333,98 +403,44 @@ def initialize_session():
     Új, hitelesítés nélküli vendég session inicializálása.
     """
     data = request.get_json() or {}
-    client_id_from_request = data.get("client_id")
-
-    # Ha üres, null vagy a JS-ből érkező "undefined" string, generálunk
-    if (
-        not client_id_from_request
-        or client_id_from_request == "undefined"
-        or client_id_from_request == "null"
-    ):
-        client_id_from_request = str(uuid.uuid4())
-
-    # 1. Felhasználó keresése (vagy a session-ből, vagy client_id alapján)
-    user_id_in_session = session.get("user_id")
-    user = None
-
-    if user_id_in_session:
-        user = db.session.get(User, user_id_in_session)
-
-    if not user:
-        # Ha a session-ben nincs meg, megkeressük client_id alapján
-        user = User.query.filter_by(client_id=client_id_from_request).first()
-
-    # 2. Új felhasználó létrehozása, ha még nem létezik
-    if not user:
-        try:
-            # Létrehozunk egy alap játékállapotot az új usernek
-            initial_game = Game()
-            user = User(
-                client_id=client_id_from_request,
-                tokens=1000,
-                current_game_state=initial_game.serialize(),
-            )
-            db.session.add(user)
-            db.session.commit()
-        except IntegrityError:
-            # Ha közben valaki más létrehozta, visszagördítünk és lekérjük
-            db.session.rollback()
-            user = User.query.filter_by(client_id=client_id_from_request).one()
-
-    # 3. Session és állapot frissítése
-    session["user_id"] = user.id
-    session.permanent = True
-
-    # A last_activity-t a modell automatikusan frissíti az onupdate miatt,
-    # de itt is beállíthatjuk.
-    user.last_activity = datetime.now(timezone.utc)
-
-    # 4. Játékállapot előkészítése
-    if not user.current_game_state:
-        game_instance = Game()
-        user.current_game_state = game_instance.serialize()
-    else:
-        game_instance = Game.deserialize(user.current_game_state)
-
-    # Árva tétek visszatérítése
-    if not game_instance.is_round_active and game_instance.bet > 0:
-        user.tokens += game_instance.bet
-        game_instance.bet = 0
-        game_instance.bet_list = []
-
-    game_instance.is_session_init = True
-
-    user.current_game_state = game_instance.serialize()
-    db.session.commit()
-
-    if user.tokens <= 0 and not game_instance.is_round_active:
-        calculated_phase = PhaseState.OUT_OF_TOKENS
-    elif game_instance.is_round_active:
-        calculated_phase = PhaseState.RECOVERY_DECISION
-    else:
-        calculated_phase = PhaseState.BETTING
-
-    custom_game_state = {
-        "deck_len": game_instance.deck_len_init,
-        "target_phase": calculated_phase,
-        "bet": game_instance.bet,
-    }
-
-    return (
-        jsonify(
-            {
-                "status": "success",
-                "message": "User and game session initialized.",
-                "client_id": user.client_id,
-                "tokens": user.tokens,
-                "is_guest": user.is_guest,
-                "game_state": custom_game_state,
-                "game_state_hint": "USER_SESSION_INITIALIZED",
-                "total_initial_cards": TOTAL_INITIAL_CARDS,
-            }
-        ),
-        200,
+    raw_key = data.get("idempotency_key")
+    clean_key = (
+        raw_key.strip() if isinstance(raw_key, str) and raw_key.strip() else None
     )
+
+    if clean_key:
+        existing_user = User.query.filter_by(idempotency_key=clean_key).first()
+        if existing_user:
+            session["user_id"] = str(existing_user.id)
+            session.permanent = True
+            return jsonify(_build_init_session_response(existing_user)), 200
+
+    initial_game = Game()
+    initial_game.is_session_init = True
+
+    user = User(
+        is_guest=True,
+        tokens=INITIAL_TOKENS,
+        current_game_state=initial_game.serialize(),
+        idempotency_key=clean_key,
+    )
+
+    try:
+        db.session.add(user)
+        db.session.commit()
+    except IntegrityError:
+        db.session.rollback()
+        if clean_key:
+            existing_user = User.query.filter_by(idempotency_key=clean_key).first()
+            if existing_user:
+                session["user_id"] = str(existing_user.id)
+                session.permanent = True
+                return jsonify(_build_init_session_response(existing_user)), 200
+        raise
+
+    session["user_id"] = str(user.id)
+    session.permanent = True
+    return jsonify(_build_init_session_response(user)), 200
 
 
 # 0/2
@@ -445,20 +461,9 @@ def check_session(user_service):
             200,
         )
 
-    raw_game = getattr(user, "current_game_state")
-    game = Game.deserialize(raw_game) if isinstance(raw_game, (dict, str)) else raw_game
-
-    return (
-        jsonify(
-            {
-                "status": "success",
-                "game_state": GameSerializer.serialize_by_context(game, request.path),
-                "current_tokens": user.tokens,
-                "is_guest": user.is_guest,
-                "username": user.user_name,
-            }
-        ),
-        200,
+    game = _load_or_init_user_game(user, user_service, commit_if_created=False)
+    return _build_user_success_response(
+        user, game, include_user_identity=True, game_state_hint="SESSION_LOADED"
     )
 
 
@@ -472,8 +477,8 @@ def handle_register(user_service):
     username = data.get("username")
     password = data.get("password")
 
-    clean_email = email.strip()
-    clean_username = username.strip()
+    clean_email = email.strip() if isinstance(email, str) else ""
+    clean_username = username.strip() if isinstance(username, str) else ""
     current_user_id = session.get("user_id")
 
     if not is_valid_registration_input(clean_email, clean_username, password):
@@ -488,22 +493,11 @@ def handle_register(user_service):
         return jsonify({"status": error_code}), 200
 
     session["user_id"] = str(user.id)
+    session.permanent = True
 
-    raw_game = getattr(user, "current_game_state", None)
-    game = Game.deserialize(raw_game) if isinstance(raw_game, dict) else Game()
-
-    return (
-        jsonify(
-            {
-                "status": "success",
-                "game_state": GameSerializer.serialize_by_context(game, request.path),
-                "current_tokens": user.tokens,
-                "is_guest": user.is_guest,
-                "username": user.user_name,
-                "client_id": user.client_id,
-            }
-        ),
-        200,
+    game = _load_or_init_user_game(user, user_service, commit_if_created=True)
+    return _build_user_success_response(
+        user, game, include_user_identity=True, game_state_hint="REGISTER_SUCCESS"
     )
 
 
@@ -530,7 +524,9 @@ def handle_login(user_service):
     except ValueError as e:
         return jsonify({"status": str(e)}), 200
 
-    return finalize_auth_state_response(state, user_service)
+    return finalize_auth_state_response(
+        state, user_service, include_user_identity=True, game_state_hint="LOGIN_SUCCESS"
+    )
 
 
 # 0/5
@@ -577,7 +573,8 @@ def reset_password(token, user_service):
     return finalize_auth_state_response(
         state,
         user_service,
-        extra_payload={"game_state_hint": "PASSWORD_SUCCESSFULLY_CHANGED"},
+        include_user_identity=True,
+        game_state_hint="PASSWORD_SUCCESSFULLY_CHANGED",
     )
 
 
@@ -585,17 +582,29 @@ def reset_password(token, user_service):
 @app.route("/api/forgot_password", methods=["POST"])
 @limiter.limit(
     "5 per minute",
-    key_func=lambda: request.get_json().get("identifier", get_remote_address()),
+    key_func=lambda: (
+        val.strip()
+        if isinstance(
+            val := (request.get_json(silent=True) or {}).get("identifier"), str
+        )
+        and val.strip()
+        else get_remote_address()
+    ),
 )
 @api_error_handler
 @with_user_service
 def forgot_password(user_service):
-    data = request.get_json() or {}
+    data = request.get_json(silent=True) or {}
     identifier = data.get("identifier")
+    clean_identifier = identifier.strip() if isinstance(identifier, str) else ""
+    if not clean_identifier:
+        return jsonify({"status": "IC"}), 200
 
-    user = user_service.get_user_by_identifier(identifier)
+    user = user_service.get_user_by_identifier(clean_identifier)
+    if not user:
+        return jsonify({"status": "IC"}), 200
 
-    raw_game = getattr(user, "current_game_state", None)
+    raw_game = user.current_game_state
 
     has_game_state = raw_game is not None and raw_game != {}
     if isinstance(raw_game, dict):
@@ -613,8 +622,8 @@ def forgot_password(user_service):
 
     try:
         serializer = URLSafeTimedSerializer(app.config["SECRET_KEY"])
-        token = serializer.dumps(identifier, salt="password-reset-salt")
-    except:
+        token = serializer.dumps(clean_identifier, salt="password-reset-salt")
+    except Exception:
         return jsonify({"status": "IC"}), 200
 
     return (
@@ -623,10 +632,7 @@ def forgot_password(user_service):
                 "status": "success",
                 "current_tokens": INITIAL_TOKENS,
                 "is_guest": user.is_guest,
-                "game_state": {
-                    "target_phase": PhaseState.FORGOT_PASSWORD.value,
-                    "deck_len": game.get_deck_len(),
-                },
+                "game_state": GameSerializer.serialize_by_context(game, request.path),
                 "token": token,
                 "client_id": user.client_id,
             }
@@ -662,32 +668,17 @@ def handle_conflict(user_service):
         user.id
     )  # Frissítjük a sessiont a végleges célfiók ID-jára
 
-    raw_game = getattr(user, "current_game_state", None)
-    if raw_game:
-        game = (
-            Game.deserialize(raw_game)
-            if isinstance(raw_game, (dict, str))
-            else raw_game
-        )
-    else:
-        game = Game()
-
+    game = _load_or_init_user_game(user, user_service, commit_if_created=False)
     game.target_phase = PhaseState.BETTING
     user.current_game_state = game.serialize()
+    flag_modified(user, "current_game_state")
     user_service.db.commit()
 
-    return (
-        jsonify(
-            {
-                "status": "success",
-                "game_state": GameSerializer.serialize_by_context(game, request.path),
-                "current_tokens": user.tokens,
-                "is_guest": user.is_guest,
-                "username": user.user_name,
-                "client_id": user.client_id,
-            }
-        ),
-        200,
+    return _build_user_success_response(
+        user,
+        game,
+        include_user_identity=True,
+        game_state_hint="CONFLICT_SUCCESSFULLY_RESOLVED",
     )
 
 
@@ -710,18 +701,11 @@ def bet(user, game):
     game.set_bet_list(bet_amount)
     user.tokens -= bet_amount
 
-    return (
-        jsonify(
-            {
-                "status": "success",
-                "current_tokens": user.tokens,
-                "is_guest": user.is_guest,
-                "username": user.user_name,
-                "game_state": GameSerializer.serialize_by_context(game, request.path),
-                "game_state_hint": "BET_SUCCESSFULLY_PLACED",
-            }
-        ),
-        200,
+    return _build_user_success_response(
+        user,
+        game,
+        include_user_identity=True,
+        game_state_hint="BET_SUCCESSFULLY_PLACED",
     )
 
 
@@ -740,18 +724,11 @@ def retake_bet(user, game):
     if amount_to_return > 0:
         user.tokens += amount_to_return
 
-    return (
-        jsonify(
-            {
-                "status": "success",
-                "current_tokens": user.tokens,
-                "is_guest": user.is_guest,
-                "username": user.user_name,
-                "game_state": GameSerializer.serialize_by_context(game, request.path),
-                "game_state_hint": "BET_SUCCESSFULLY_RETAKEN",
-            }
-        ),
-        200,
+    return _build_user_success_response(
+        user,
+        game,
+        include_user_identity=True,
+        game_state_hint="BET_SUCCESSFULLY_RETAKEN",
     )
 
 
@@ -763,17 +740,8 @@ def retake_bet(user, game):
 def create_deck(user, game):
     game.create_deck()
 
-    return (
-        jsonify(
-            {
-                "status": "success",
-                "current_tokens": user.tokens,
-                "is_guest": user.is_guest,
-                "game_state": GameSerializer.serialize_by_context(game, request.path),
-                "game_state_hint": "DECK_CREATED",
-            }
-        ),
-        200,
+    return _build_user_success_response(
+        user, game, include_user_identity=True, game_state_hint="DECK_CREATED"
     )
 
 
@@ -785,18 +753,8 @@ def create_deck(user, game):
 def start_game(user, game):
     game.initialize_new_round()
 
-    return (
-        jsonify(
-            {
-                "status": "success",
-                "message": "New round initialized.",
-                "current_tokens": user.tokens,
-                "is_guest": user.is_guest,
-                "game_state": GameSerializer.serialize_by_context(game, request.path),
-                "game_state_hint": "NEW_ROUND_INITIALIZED",
-            }
-        ),
-        200,
+    return _build_user_success_response(
+        user, game, include_user_identity=True, game_state_hint="NEW_ROUND_INITIALIZED"
     )
 
 
@@ -815,18 +773,8 @@ def ins_request(user, game):
     ins = game.insurance_request()
     user.tokens += ins
 
-    return (
-        jsonify(
-            {
-                "status": "success",
-                "message": "Insurance placed successfully.",
-                "current_tokens": user.tokens,
-                "is_guest": user.is_guest,
-                "game_state": GameSerializer.serialize_by_context(game, request.path),
-                "game_state_hint": "INSURANCE_PROCESSED",
-            }
-        ),
-        200,
+    return _build_user_success_response(
+        user, game, game_state_hint="INSURANCE_PROCESSED"
     )
 
 
@@ -838,18 +786,8 @@ def ins_request(user, game):
 def hit(user, game):
     game.hit(False, False)
 
-    return (
-        jsonify(
-            {
-                "status": "success",
-                "tokens": user.tokens,
-                "current_tokens": user.tokens,
-                "is_guest": user.is_guest,
-                "game_state": GameSerializer.serialize_by_context(game, request.path),
-                "game_state_hint": "HIT_RECIEVED",
-            }
-        ),
-        200,
+    return _build_user_success_response(
+        user, game, include_user_identity=True, game_state_hint="HIT_RECIEVED"
     )
 
 
@@ -868,19 +806,8 @@ def double_request(user, game):
     user.tokens -= amount_deducted
     game.hit(True, False)
 
-    return (
-        jsonify(
-            {
-                "status": "success",
-                "message": "Double placed successfully.",
-                "double_amount": amount_deducted,
-                "current_tokens": user.tokens,
-                "is_guest": user.is_guest,
-                "game_state": GameSerializer.serialize_by_context(game, request.path),
-                "game_state_hint": "DOUBLE_RECIEVED",
-            }
-        ),
-        200,
+    return _build_user_success_response(
+        user, game, include_user_identity=True, game_state_hint="DOUBLE_RECIEVED"
     )
 
 
@@ -892,27 +819,24 @@ def double_request(user, game):
 def stand_and_rewards(user, game):
     game.stand(False)
     token_change = game.rewards()
-    user.tokens += token_change
+    user.tokens = (user.tokens or 0) + token_change
+    flag_modified(user, "current_game_state")
 
-    game_data = GameSerializer.serialize_by_context(game, request.path)
+    next_pre_phase = (
+        PhaseState.OUT_OF_TOKENS.value
+        if (user.tokens or 0) <= 0
+        else PhaseState.BETTING.value
+    )
 
-    if user.tokens <= 0:
-        game_data["pre_phase"] = PhaseState.OUT_OF_TOKENS.value
-    else:
-        game_data["pre_phase"] = PhaseState.BETTING.value
+    serialized_game = GameSerializer.serialize_by_context(game, request.path)
+    serialized_game["pre_phase"] = next_pre_phase
 
-    return (
-        jsonify(
-            {
-                "status": "success",
-                "message": "Rewards processed and tokens updated.",
-                "current_tokens": user.tokens,
-                "is_guest": user.is_guest,
-                "game_state": game_data,
-                "game_state_hint": "REWARDS_PROCESSED",
-            }
-        ),
-        200,
+    return _build_user_success_response(
+        user,
+        game,
+        include_user_identity=True,
+        game_state_hint="REWARDS_PROCESSED",
+        extra_payload={"game_state": serialized_game},
     )
 
 
@@ -932,20 +856,10 @@ def split_request(user, game):
         raise ValueError("Split not possible.")
 
     game.split_hand()
-    user.tokens -= bet_amount
+    user.tokens = (user.tokens or 0) - bet_amount
 
-    return (
-        jsonify(
-            {
-                "status": "success",
-                "message": "Split hand placed successfully.",
-                "current_tokens": user.tokens,
-                "is_guest": user.is_guest,
-                "game_state": GameSerializer.serialize_by_context(game, request.path),
-                "game_state_hint": "SPLIT_SUCCESS",
-            }
-        ),
-        200,
+    return _build_user_success_response(
+        user, game, include_user_identity=True, game_state_hint="SPLIT_PROCESSED"
     )
 
 
@@ -957,18 +871,8 @@ def split_request(user, game):
 def add_to_players_list_by_stand(user, game):
     game.add_to_players_list_by_stand()
 
-    return (
-        jsonify(
-            {
-                "status": "success",
-                "message": "Split hand placed successfully.",
-                "current_tokens": user.tokens,
-                "is_guest": user.is_guest,
-                "game_state": GameSerializer.serialize_by_context(game, request.path),
-                "game_state_hint": "NEXT_SPLIT_HAND_ACTIVATED",
-            }
-        ),
-        200,
+    return _build_user_success_response(
+        user, game, include_user_identity=True, game_state_hint="NEXT_SPLIT_HAND_ADDED"
     )
 
 
@@ -983,18 +887,11 @@ def add_split_player_to_game(user, game):
 
     game.add_split_player_to_game()
 
-    return (
-        jsonify(
-            {
-                "status": "success",
-                "message": "Split hand placed successfully.",
-                "current_tokens": user.tokens,
-                "is_guest": user.is_guest,
-                "game_state": GameSerializer.serialize_by_context(game, request.path),
-                "game_state_hint": "NEXT_SPLIT_HAND_ACTIVATED",
-            }
-        ),
-        200,
+    return _build_user_success_response(
+        user,
+        game,
+        include_user_identity=True,
+        game_state_hint="NEXT_SPLIT_HAND_ACTIVATED",
     )
 
 
@@ -1009,18 +906,8 @@ def add_player_from_players(user, game):
 
     game.add_player_from_players()
 
-    return (
-        jsonify(
-            {
-                "status": "success",
-                "message": "Split hand placed successfully.",
-                "current_tokens": user.tokens,
-                "is_guest": user.is_guest,
-                "game_state": GameSerializer.serialize_by_context(game, request.path),
-                "game_state_hint": "NEXT_SPLIT_HAND_ACTIVATED",
-            }
-        ),
-        200,
+    return _build_user_success_response(
+        user, game, include_user_identity=True, game_state_hint="NEXT_SPLIT_HAND_CAUGTH"
     )
 
 
@@ -1032,18 +919,8 @@ def add_player_from_players(user, game):
 def split_hit(user, game):
     game.hit(False, True)
 
-    return (
-        jsonify(
-            {
-                "status": "success",
-                "tokens": user.tokens,
-                "current_tokens": user.tokens,
-                "is_guest": user.is_guest,
-                "game_state": GameSerializer.serialize_by_context(game, request.path),
-                "game_state_hint": "HIT_RECIEVED",
-            }
-        ),
-        200,
+    return _build_user_success_response(
+        user, game, include_user_identity=True, game_state_hint="SPLIT_HIT_RECIEVED"
     )
 
 
@@ -1062,18 +939,8 @@ def split_double_request(user, game):
     user.tokens -= amount_deducted
     game.hit(True, True)
 
-    return (
-        jsonify(
-            {
-                "status": "success",
-                "message": "Double placed successfully.",
-                "current_tokens": user.tokens,
-                "is_guest": user.is_guest,
-                "game_state": GameSerializer.serialize_by_context(game, request.path),
-                "game_state_hint": "DOUBLE_RECIEVED",
-            }
-        ),
-        200,
+    return _build_user_success_response(
+        user, game, include_user_identity=True, game_state_hint="SPLIT_DOUBLE_RECIEVED"
     )
 
 
@@ -1085,29 +952,24 @@ def split_double_request(user, game):
 def split_stand_and_rewards(user, game):
     game.stand(True)
     token_change = game.rewards()
-    user.tokens += token_change
+    user.tokens = (user.tokens or 0) + token_change
+    flag_modified(user, "current_game_state")
 
     game_data = GameSerializer.serialize_by_context(game, request.path)
+    players = game_data.get("players") or []
 
     game_data["pre_phase"] = (
         PhaseState.OUT_OF_TOKENS.value
-        if user.tokens <= 0
-        and (not game_data["players"] or len(game_data["players"]) == 0)
+        if (user.tokens or 0) <= 0 and len(players) == 0
         else PhaseState.BETTING.value
     )
 
-    return (
-        jsonify(
-            {
-                "status": "success",
-                "message": "Rewards processed and tokens updated.",
-                "current_tokens": user.tokens,
-                "is_guest": user.is_guest,
-                "game_state": game_data,
-                "game_state_hint": "REWARDS_PROCESSED",
-            }
-        ),
-        200,
+    return _build_user_success_response(
+        user,
+        game,
+        include_user_identity=True,
+        game_state_hint="SPLIT_REWARDS_RECEIVED",
+        extra_payload={"game_state": game_data},
     )
 
 
@@ -1119,20 +981,9 @@ def split_stand_and_rewards(user, game):
 def set_restart(user, game):
     game.restart_game()
 
-    user.tokens = 1000
+    user.tokens = INITIAL_TOKENS
 
-    return (
-        jsonify(
-            {
-                "status": "success",
-                "current_tokens": user.tokens,
-                "is_guest": user.is_guest,
-                "game_state": GameSerializer.serialize_by_context(game, request.path),
-                "game_state_hint": "HIT_RESTART",
-            }
-        ),
-        200,
-    )
+    return _build_user_success_response(user, game, game_state_hint="HIT_RESTART")
 
 
 # 17
@@ -1152,17 +1003,8 @@ def force_restart_by_client_id(user, game):
 
     db.session.commit()
 
-    return (
-        jsonify(
-            {
-                "status": "success",
-                "current_tokens": user.tokens,
-                "is_guest": user.is_guest,
-                "game_state": GameSerializer.serialize_by_context(game, request.path),
-                "game_state_hint": "FORCE_RESTART_SUCCESSFUL",
-            }
-        ),
-        200,
+    return _build_user_success_response(
+        user, game, game_state_hint="FORCE_RESTART_SUCCESSFUL"
     )
 
 
@@ -1177,18 +1019,8 @@ def recover_game_state(user, game):
 
     db.session.commit()
 
-    return (
-        jsonify(
-            {
-                "status": "success",
-                "message": "Game state recovered.",
-                "current_tokens": user.tokens,
-                "is_guest": user.is_guest,
-                "game_state": GameSerializer.serialize_by_context(game, request.path),
-                "game_state_hint": "RECOVERY_DATA_LOADED",
-            }
-        ),
-        200,
+    return _build_user_success_response(
+        user, game, game_state_hint="RECOVERY_DATA_LOADED"
     )
 
 
@@ -1203,30 +1035,21 @@ def clear_game_state(user, game):
     # Idempotencia törlése, hogy az új kör tiszta lappal induljon
     user.idempotency_key = None
 
-    return (
-        jsonify(
-            {
-                "status": "success",
-                "message": "Game state cleared.",
-                "current_tokens": user.tokens,
-                "is_guest": user.is_guest,
-                "game_state": GameSerializer.serialize_by_context(game, request.path),
-                "game_state_hint": "GAME STATE CLEARED",
-            }
-        ),
-        200,
+    return _build_user_success_response(
+        user, game, game_state_hint="GAME STATE CLEARED"
     )
 
 
-# 19 dedicated cron
+# 20 dedicated cron
 @app.route("/api/cron/cleanup-guests", methods=["GET"])
 @with_user_service
 def cron_cleanup_guests(user_service):
     # Vercel Cron biztonsági ellenőrzés
-    auth_header = request.headers.get("Authorization")
+    auth_header = request.headers.get("Authorization") or ""
     cron_secret = os.environ.get("CRON_SECRET")
+    expected_header = f"Bearer {cron_secret}" if cron_secret else ""
 
-    if not cron_secret or auth_header != f"Bearer {cron_secret}":
+    if not expected_header or not hmac.compare_digest(auth_header, expected_header):
         return jsonify({"error": "Unauthorized"}), 401
 
     try:
@@ -1244,7 +1067,7 @@ def cron_cleanup_guests(user_service):
         return jsonify({"status": "error", "message": str(e)}), 500
 
 
-# 20
+# 21
 @app.route("/api/update_username", methods=["POST"])
 @api_error_handler
 @with_user_service
@@ -1264,33 +1087,14 @@ def update_username(user_service):
     if not updated_user:
         return jsonify({"status": "IC"}), 200
 
-    raw_game = getattr(user, "current_game_state", None)
-    if raw_game:
-        game = (
-            Game.deserialize(raw_game)
-            if isinstance(raw_game, (dict, str))
-            else raw_game
-        )
-    else:
-        game = Game()
-        user.current_game_state = game.serialize()
-        user_service.db.commit()
+    game = _load_or_init_user_game(user, user_service, commit_if_created=True)
 
-    return (
-        jsonify(
-            {
-                "status": "success",
-                "game_state": GameSerializer.serialize_by_context(game, request.path),
-                "current_tokens": user.tokens,
-                "is_guest": user.is_guest,
-                "username": user.user_name,
-            }
-        ),
-        200,
+    return _build_user_success_response(
+        user, game, include_user_identity=True, game_state_hint="USERNAME_UPDATED"
     )
 
 
-# 21
+# 22
 @app.route("/error_page", methods=["GET"])
 def error_page():
     return render_template("error.html")
