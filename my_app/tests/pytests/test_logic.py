@@ -1,3 +1,4 @@
+from my_app.backend.constans import BJ_IMMEDIATE_STOP, TOTAL_INITIAL_CARDS
 from my_app.backend.game import Game
 from my_app.backend.phase_state import PhaseState
 from my_app.backend.winner_state import WinnerState
@@ -14,7 +15,7 @@ def run_diagnostics():
 
     # Teszt esetek: (leírás, deck_méret, is_active, is_init, elvárt_pre)
     client_bet_tests = [
-        ("Teli pakli, új session", Game.TOTAL_INITIAL_CARDS, False, True, "SHUFFLING"),
+        ("Teli pakli, új session", TOTAL_INITIAL_CARDS, False, True, "SHUFFLING"),
         ("Normál pakli, folyamatban", 80, False, False, "INIT_GAME"),
         ("Kevés lap, keverni kell", 55, False, False, "SHUFFLING"),
         ("Aktív kör (valódi hosszt néz)", 55, True, False, "SHUFFLING"),
@@ -25,6 +26,7 @@ def run_diagnostics():
         game.deck = ["X"] * deck_size
         game.is_round_active = active
         game.is_session_init = is_init
+        game.bet_list = [10]
 
         # Itt hívjuk meg a konkrét szériázót, amit tesztelni akarunk
         # A hívás helyesen:
@@ -89,14 +91,14 @@ def run_diagnostics():
         # Ez az a logika, amit tesztelünk:
         game.target_phase = (
             PhaseState.MAIN_STAND
-            if game.natural_21 in Game.BJ_IMMEDIATE_STOP
+            if game.natural_21 in BJ_IMMEDIATE_STOP
             else PhaseState.MAIN_TURN
         )
 
         # Maszkolt nat_21 szűrés
         masked_nat21 = (
             game.natural_21
-            if game.natural_21 in Game.BJ_IMMEDIATE_STOP
+            if game.natural_21 in BJ_IMMEDIATE_STOP
             else WinnerState.NONE
         )
 
