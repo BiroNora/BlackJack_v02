@@ -371,3 +371,290 @@ test.describe("Login with CONFLICT and decision ('No')", () => {
     await expect(deckCountLocator).toHaveText(String(TOTAL_INITIAL_CARDS));
   });
 });
+
+test.describe("Login with CONFLICT and decision ('Yes')", () => {
+  test("Aktív vendégállapot melletti bejelentkezés CONFLICT-ot dob, és a 'Yes' döntés után a szerverválasz szerinti állapottal enged tovább", async ({
+    page,
+  }) => {
+    await page.context().clearCookies();
+    await page.goto(BASE_URL, { waitUntil: "networkidle" });
+
+    const existingUsername = "player_1796665938044";
+    const existingPassword = "Auth2026";
+
+    // 1. Vendég session + nem-alapállapot létrehozása (tét + kör indítás + Stand)
+    await page.getByRole("button", { name: /^no, thanks$/i }).click();
+    await page.getByRole("button", { name: /^100$/i }).click();
+    await page.getByRole("button", { name: /start game/i }).click();
+
+    const standBtn = page.getByRole("button", { name: /^stand$/i });
+    await expect(standBtn).toBeVisible();
+    await standBtn.click();
+
+    // 2. Auth megnyitása a 'Log in / Sign up' linkjén keresztül
+    await page.getByRole("link", { name: /log in \/ sign up/i }).click();
+
+    // 3. Bejelentkezés beküldése a létező fiókkal
+    await page
+      .getByRole("textbox", { name: /email or user name/i })
+      .fill(existingUsername);
+    const passwordInput = page.getByRole("textbox", { name: /^password$/i });
+    await passwordInput.fill(existingPassword);
+
+    const loginResponsePromise = page.waitForResponse(
+      (res) =>
+        res.url().includes("/api/login") && res.request().method() === "POST",
+    );
+
+    await passwordInput.press("Enter");
+
+    const loginResponse = await loginResponsePromise;
+    expect(loginResponse.status()).toBe(200);
+    const loginBody = await loginResponse.json();
+    expect(loginBody.status).toBe("CONFLICT");
+
+    const guestSessionBalance =
+      loginBody.conflict_data?.current_session?.balance;
+
+    // 4. Döntés a konfliktusnál: 'Yes' (aktuális session / játékállapot megtartása)
+    const decisionResponsePromise = page.waitForResponse(
+      (res) => res.request().method() === "POST" && res.status() === 200,
+    );
+
+    const yesBtn = page.getByRole("button", { name: /^yes$/i });
+    await expect(yesBtn).toBeVisible();
+    await yesBtn.click();
+
+    const decisionResponse = await decisionResponsePromise;
+    const decisionBody = await decisionResponse.json();
+
+    // 5. Döntés utáni nézet/állapot ellenőrzése a szerverválasz alapján
+    await expect(page.locator(".auth-card")).toBeHidden();
+
+    const expectedPrefix = existingUsername.slice(0, 12);
+    await expect(
+      page.getByRole("link", { name: new RegExp(expectedPrefix, "i") }),
+    ).toBeVisible();
+
+    // Várt token-egyenleg: elsődlegesen a döntés utáni szerverválaszból, fallbackként a current_session.balance-ból
+    const expectedBankTokens =
+      typeof decisionBody.current_tokens === "number"
+        ? decisionBody.current_tokens
+        : typeof decisionBody.game_state?.tokens === "number"
+          ? decisionBody.game_state.tokens
+          : guestSessionBalance;
+
+    if (typeof expectedBankTokens === "number") {
+      const expectedFormattedBalance = expectedBankTokens.toLocaleString("en-US");
+      const bankLocator = page.locator(".bank");
+      await expect(bankLocator).toBeVisible();
+      await expect(bankLocator).toContainText(expectedFormattedBalance);
+    }
+
+    // Várt pakliméret a szerverválaszból (ha a decisionBody tartalmazza)
+    const expectedDeckLen =
+      typeof decisionBody.game_state?.deck_len === "number"
+        ? decisionBody.game_state.deck_len
+        : typeof decisionBody.deck_len === "number"
+          ? decisionBody.deck_len
+          : undefined;
+
+    const deckCountLocator = page.locator("#cards .deck-count");
+    await expect(deckCountLocator).toBeVisible();
+    if (typeof expectedDeckLen === "number") {
+      await expect(deckCountLocator).toHaveText(String(expectedDeckLen));
+    }
+  });
+});
+
+test.describe("Forgot password with CONFLICT and decision ('No')", () => {
+  test("Aktív vendégállapot melletti jelszó-visszaállítás CONFLICT-ot dob, és a 'No' döntés után a régi állapottal enged tovább", async ({
+    page,
+  }) => {
+    await page.context().clearCookies();
+    await page.goto(BASE_URL, { waitUntil: "networkidle" });
+
+    const existingUsername = "player_1796665938044";
+    const newPassword = "Auth2026";
+
+    // 1. Vendég session + nem-alapállapot létrehozása (tét + kör indítás + Stand)
+    await page.getByRole("button", { name: /^no, thanks$/i }).click();
+    await page.getByRole("button", { name: /^100$/i }).click();
+    await page.getByRole("button", { name: /start game/i }).click();
+
+    const standBtn = page.getByRole("button", { name: /^stand$/i });
+    await expect(standBtn).toBeVisible();
+    await standBtn.click();
+
+    // 2. Auth megnyitása, felhasználónév megadása, majd 'Forgot password?'
+    await page.getByRole("link", { name: /log in \/ sign up/i }).click();
+    await page
+      .getByRole("textbox", { name: /email or user name/i })
+      .fill(existingUsername);
+    await page.getByText(/forgot password\?/i).click();
+
+    // 3. Új jelszó megadása és beküldése -> CONFLICT válasz várása
+    const newPasswordInput = page.getByRole("textbox", {
+      name: /^new password$/i,
+      exact: true,
+    });
+    await newPasswordInput.fill(newPassword);
+
+    const reenterPasswordInput = page.getByRole("textbox", {
+      name: /re-enter new password/i,
+    });
+    await reenterPasswordInput.fill(newPassword);
+
+    const resetResponsePromise = page.waitForResponse(
+      (res) => res.request().method() === "POST" && res.status() === 200,
+    );
+
+    await reenterPasswordInput.press("Enter");
+
+    const resetResponse = await resetResponsePromise;
+    const conflictBody = await resetResponse.json();
+    expect(conflictBody.status).toBe("CONFLICT");
+
+    // 4. Döntés a konfliktusnál: 'No' (meglévő felhasználó régi egyenlegének/állapotának megtartása)
+    const existingUserBalance =
+      conflictBody.conflict_data?.existing_user?.balance;
+    const guestSessionBalance =
+      conflictBody.conflict_data?.current_session?.balance;
+
+    expect(typeof existingUserBalance).toBe("number");
+    expect(typeof guestSessionBalance).toBe("number");
+
+    const decisionResponsePromise = page.waitForResponse(
+      (res) => res.request().method() === "POST" && res.status() === 200,
+    );
+
+    const noBtn = page.getByRole("button", { name: /^no$/i });
+    await expect(noBtn).toBeVisible();
+    await noBtn.click();
+
+    const decisionResponse = await decisionResponsePromise;
+    const decisionBody = await decisionResponse.json();
+
+    // 5. Döntés utáni nézet/állapot ellenőrzése
+    await expect(page.locator(".auth-card")).toBeHidden();
+
+    const expectedPrefix = existingUsername.slice(0, 12);
+    await expect(
+      page.getByRole("link", { name: new RegExp(expectedPrefix, "i") }),
+    ).toBeVisible();
+
+    if (typeof decisionBody.current_tokens === "number") {
+      expect(decisionBody.current_tokens).toBe(existingUserBalance);
+    }
+
+    const expectedFormattedBalance = existingUserBalance.toLocaleString("en-US");
+    const bankLocator = page.locator(".bank");
+    await expect(bankLocator).toBeVisible();
+    await expect(bankLocator).toContainText(expectedFormattedBalance);
+
+    const deckCountLocator = page.locator("#cards .deck-count");
+    await expect(deckCountLocator).toBeVisible();
+    await expect(deckCountLocator).toHaveText(String(TOTAL_INITIAL_CARDS));
+  });
+});
+
+test.describe("Forgot password with CONFLICT and decision ('Yes')", () => {
+  test("Aktív vendégállapot melletti jelszó-visszaállítás CONFLICT-ot dob, és a 'Yes' döntés után a szerverválasz szerinti állapottal enged tovább", async ({
+    page,
+  }) => {
+    await page.context().clearCookies();
+    await page.goto(BASE_URL, { waitUntil: "networkidle" });
+
+    const existingUsername = "player_1796665938044";
+    const newPassword = "Auth2026";
+
+    // 1. Vendég session + nem-alapállapot létrehozása (tét + kör indítás + Stand)
+    await page.getByRole("button", { name: /^no, thanks$/i }).click();
+    await page.getByRole("button", { name: /^100$/i }).click();
+    await page.getByRole("button", { name: /start game/i }).click();
+
+    const standBtn = page.getByRole("button", { name: /^stand$/i });
+    await expect(standBtn).toBeVisible();
+    await standBtn.click();
+
+    // 2. Auth megnyitása, felhasználónév megadása, majd 'Forgot password?'
+    await page.getByRole("link", { name: /log in \/ sign up/i }).click();
+    await page
+      .getByRole("textbox", { name: /email or user name/i })
+      .fill(existingUsername);
+    await page.getByText(/forgot password\?/i).click();
+
+    // 3. Új jelszó megadása és beküldése ('Confirm') -> CONFLICT válasz várása
+    const resetForm = page.locator("form").filter({ hasText: /new password/i });
+    const firstPasswordInput = resetForm.locator("#password");
+    await firstPasswordInput.fill(newPassword);
+    await firstPasswordInput.press("Tab");
+
+    const reenterPasswordInput = page.getByRole("textbox", {
+      name: /re-enter new password/i,
+    });
+    await reenterPasswordInput.fill(newPassword);
+
+    const resetResponsePromise = page.waitForResponse(
+      (res) => res.request().method() === "POST" && res.status() === 200,
+    );
+
+    await page.getByRole("button", { name: /^confirm$/i }).click();
+
+    const resetResponse = await resetResponsePromise;
+    const conflictBody = await resetResponse.json();
+    expect(conflictBody.status).toBe("CONFLICT");
+
+    const guestSessionBalance =
+      conflictBody.conflict_data?.current_session?.balance;
+
+    // 4. Döntés a konfliktusnál: 'Yes' (aktuális session / új játékállapot megtartása)
+    const decisionResponsePromise = page.waitForResponse(
+      (res) => res.request().method() === "POST" && res.status() === 200,
+    );
+
+    const yesBtn = page.getByRole("button", { name: /^yes$/i });
+    await expect(yesBtn).toBeVisible();
+    await yesBtn.click();
+
+    const decisionResponse = await decisionResponsePromise;
+    const decisionBody = await decisionResponse.json();
+
+    // 5. Döntés utáni nézet/állapot ellenőrzése a szerverválasz alapján
+    await expect(page.locator(".auth-card")).toBeHidden();
+
+    const expectedPrefix = existingUsername.slice(0, 12);
+    await expect(
+      page.getByRole("link", { name: new RegExp(expectedPrefix, "i") }),
+    ).toBeVisible();
+
+    // Várt token-egyenleg: a döntés utáni szerverválaszból, fallbackként current_session.balance
+    const expectedBankTokens =
+      typeof decisionBody.current_tokens === "number"
+        ? decisionBody.current_tokens
+        : typeof decisionBody.game_state?.tokens === "number"
+          ? decisionBody.game_state.tokens
+          : guestSessionBalance;
+
+    if (typeof expectedBankTokens === "number") {
+      const expectedFormattedBalance = expectedBankTokens.toLocaleString("en-US");
+      const bankLocator = page.locator(".bank");
+      await expect(bankLocator).toBeVisible();
+      await expect(bankLocator).toContainText(expectedFormattedBalance);
+    }
+
+    // Várt pakliméret a szerverválaszból (deck_len)
+    const expectedDeckLen =
+      typeof decisionBody.game_state?.deck_len === "number"
+        ? decisionBody.game_state.deck_len
+        : typeof decisionBody.deck_len === "number"
+          ? decisionBody.deck_len
+          : undefined;
+
+    const deckCountLocator = page.locator("#cards .deck-count");
+    await expect(deckCountLocator).toBeVisible();
+    if (typeof expectedDeckLen === "number") {
+      await expect(deckCountLocator).toHaveText(String(expectedDeckLen));
+    }
+  });
+});
