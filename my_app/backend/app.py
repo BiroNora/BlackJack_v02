@@ -60,9 +60,18 @@ limiter = Limiter(
 # =========================================================================
 # DATABASE SETUP (NEON POSTGRES)
 # =========================================================================
-DATABASE_URL = os.environ.get(
+APP_ENV = os.environ.get("APP_ENV", "production").strip().lower()
+PROD_DB_URL = os.environ.get(
     "DATABASE_URL_SIMPLE", "postgresql://player:pass@localhost:5433/blackjack_game"
 )
+TEST_DB_URL = os.environ.get(
+    "TEST_DATABASE_URL", "postgresql://player:pass@localhost:5433/blackjack_test"
+)
+
+if APP_ENV == "test":
+    DATABASE_URL = TEST_DB_URL
+else:
+    DATABASE_URL = PROD_DB_URL
 
 app.config["SQLALCHEMY_DATABASE_URI"] = DATABASE_URL
 app.config["SQLALCHEMY_TRACK_MODIFICATIONS"] = False
