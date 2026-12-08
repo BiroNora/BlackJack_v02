@@ -1,3 +1,7 @@
+import os
+
+os.environ["APP_ENV"] = "test"
+
 from my_app.backend.constans import INITIAL_TOKENS
 from my_app.backend.phase_state import PhaseState
 import pytest
@@ -7,26 +11,37 @@ from my_app.backend.services.user_service import UserService
 from itsdangerous import URLSafeTimedSerializer
 
 @pytest.fixture
-def app():
-    """Biztosítja a Flask alkalmazás példányt a tesztekhez in-memory adatbázissal."""
+def app(monkeypatch):
+    monkeypatch.setenv("APP_ENV", "test")
     flask_app.config.update({
         "TESTING": True,
-        "SQLALCHEMY_DATABASE_URI": "sqlite:///:memory:"
+        "SQLALCHEMY_DATABASE_URI": "sqlite:///:memory:",
     })
+    with flask_app.app_context():
+        db.engine.dispose()
     yield flask_app
+
 
 @pytest.fixture
 def db_session(app):
     """Létrehoz egy tiszta, izolált adatbázist minden egyes teszthez."""
+    uri = app.config.get("SQLALCHEMY_DATABASE_URI", "")
+    if not (uri.startswith("sqlite") or "blackjack_test" in uri):
+        raise RuntimeError(f"Tiltott adatbázis a tesztben: {uri}")
+    
     with app.app_context():
+        db.engine.dispose()
         db.create_all()
         yield db.session
         db.session.remove()
         db.drop_all()
+        db.engine.dispose()
+
 
 @pytest.fixture
 def user_service(db_session):
     return UserService(db_session)
+
 
 @pytest.fixture
 def client(app, db_session):
@@ -414,9 +429,7 @@ def test_forgot_password_success_generates_valid_token_and_initializes_game(
     assert reg_resp.get_json()["status"] == "success"
 
     fp_client = app.test_client()
-    resp = fp_client.post(
-        "/api/forgot_password", json={"identifier": f"  {email}  "}
-    )
+    resp = fp_client.post("/api/forgot_password", json={"identifier": f"  {email}  "})
 
     assert resp.status_code == 200
     data = resp.get_json()
@@ -469,7 +482,7 @@ def test_handle_conflict_missing_session_ids_returns_expired_token(client, db_se
     with client.session_transaction() as sess:
         assert "pending_target_user_id" not in sess
 
-        
+
 def test_handle_conflict_success_updates_session_and_sets_betting_phase(
     app, db_session, user_service, monkeypatch
 ):
@@ -539,7 +552,9 @@ def test_handle_conflict_service_value_error_returns_status_code(
     monkeypatch.setattr(
         user_service.__class__,
         "handle_conflict",
-        lambda self, cur_id, tgt_id, ver_new: (_ for _ in ()).throw(ValueError("CONFLICT")),
+        lambda self, cur_id, tgt_id, ver_new: (_ for _ in ()).throw(
+            ValueError("CONFLICT")
+        ),
     )
 
     client = app.test_client()
