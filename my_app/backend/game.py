@@ -549,10 +549,6 @@ class Game:
     def load_state_from_data(self, data):
         self.is_round_active = data.get("is_round_active", False)
 
-    def clear_game_state(self):
-        self.__init__()
-        self.target_phase = PhaseState.BETTING
-
     # getters, setters
     def set_player_hand(self, card):
         self.player["hand"].append(card)

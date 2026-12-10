@@ -19,13 +19,6 @@ class GameSerializer:
     def serialize_by_context(game, path: str) -> Dict[str, Any]:
         p = path or ""
 
-        if "recover_game_state" in p:
-            if game.players or game.split_req > 0:
-                return GameSerializer.serialize_split_hand(game)
-            return GameSerializer.serialize_initial_and_hit_state(
-                game, is_recovery=True
-            )
-
         if "split_stand_and_rewards" in p:
             return GameSerializer.serialize_split_stand_and_rewards(game)
         if "add_to_players_list_by_stand" in p:
@@ -44,8 +37,6 @@ class GameSerializer:
             return GameSerializer.serialize_create_deck(game)
         if "start_game" in p:
             return GameSerializer.serialize_start_game(game)
-        if "clear_game_state" in p:
-            return GameSerializer.serialize_clear_game_state(game)
         if "initialize_session" in p:
             return GameSerializer.serialize_initialize_session(game)
         if "check_session" in p:
@@ -92,16 +83,6 @@ class GameSerializer:
             "target_phase": PhaseState.BETTING.value,
             "pre_phase": PhaseState.NONE.value,
             "bet": game.bet,
-        }
-
-    @staticmethod
-    def serialize_clear_game_state(game) -> Dict[str, Any]:
-        return {
-            "bet": 0,
-            "bet_list": [],
-            "deck_len": game.deck_len_init,
-            "target_phase": PhaseState.BETTING.value,
-            "pre_phase": PhaseState.NONE.value,
         }
 
     @staticmethod

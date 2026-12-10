@@ -1017,39 +1017,7 @@ def force_restart_by_client_id(user, game):
     )
 
 
-# 18
-@app.route("/api/recover_game_state", methods=["POST"])
-@api_error_handler
-@login_required
-@with_game_state
-def recover_game_state(user, game):
-    game.is_session_init = False
-    user.current_game_state = game.serialize()
-
-    db.session.commit()
-
-    return _build_user_success_response(
-        user, game, game_state_hint="RECOVERY_DATA_LOADED"
-    )
-
-
-# 19
-@app.route("/api/clear_game_state", methods=["POST"])
-@api_error_handler
-@login_required
-@with_game_state
-def clear_game_state(user, game):
-    game.clear_game_state()
-
-    # Idempotencia törlése, hogy az új kör tiszta lappal induljon
-    user.idempotency_key = None
-
-    return _build_user_success_response(
-        user, game, game_state_hint="GAME STATE CLEARED"
-    )
-
-
-# 20 dedicated cron
+# 18 dedicated cron
 @app.route("/api/cron/cleanup-guests", methods=["GET"])
 @with_user_service
 def cron_cleanup_guests(user_service):
@@ -1076,7 +1044,7 @@ def cron_cleanup_guests(user_service):
         return jsonify({"status": "error", "message": str(e)}), 500
 
 
-# 21
+# 19
 @app.route("/api/update_username", methods=["POST"])
 @api_error_handler
 @with_user_service
@@ -1103,7 +1071,7 @@ def update_username(user_service):
     )
 
 
-# 22
+# 20
 @app.route("/error_page", methods=["GET"])
 def error_page():
     return render_template("error.html")
