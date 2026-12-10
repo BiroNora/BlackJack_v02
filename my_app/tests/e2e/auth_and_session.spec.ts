@@ -1,8 +1,57 @@
-import { test, expect } from "@playwright/test";
+import { test, expect, Page } from "@playwright/test";
 
 const BASE_URL = "http://localhost:5173";
 const TOTAL_INITIAL_CARDS = 104;
 const INITIAL_TOKENS = 1000;
+
+let userCounter = 0;
+
+function makeFreshUser(prefix = "player") {
+  userCounter += 1;
+  const suffix = `${Date.now()}_${userCounter}`;
+  return {
+    username: `${prefix}_${suffix}`,
+    email: `${prefix}_${suffix}@example.com`,
+    initialPassword: "Password123",
+    resetPassword: "Auth2026",
+  };
+}
+
+async function createFreshUser(page: Page, prefix = "player") {
+  const user = makeFreshUser(prefix);
+
+  await page.context().clearCookies();
+  await page.goto(BASE_URL, { waitUntil: "networkidle" });
+
+  const loginOrSaveBtn = page.getByRole("button", {
+    name: /log in to save your scores/i,
+  });
+  await expect(loginOrSaveBtn).toBeVisible({ timeout: 5000 });
+  await loginOrSaveBtn.click();
+
+  const signUpSwitch = page.getByText(/don't have an account\?\s*sign up!/i);
+  await expect(signUpSwitch).toBeVisible();
+  await signUpSwitch.click();
+
+  await page.getByLabel(/^email$/i).fill(user.email);
+  await page.getByLabel(/^password$/i).fill(user.initialPassword);
+  await page.getByLabel(/^user name$/i).fill(user.username);
+
+  const registerResponsePromise = page.waitForResponse(
+    (res) =>
+      res.url().includes("/api/register") &&
+      res.request().method() === "POST",
+  );
+
+  await page.getByRole("button", { name: /^register$/i }).click();
+  const response = await registerResponsePromise;
+  expect(response.status()).toBe(200);
+
+  await expect(page.locator(".auth-card")).toBeHidden();
+
+  return user;
+}
+
 
 test.describe("Initial check_session", () => {
   test("megnyitáskor lefut a check_session és not_logged_in / LOADING állapotot ad vissza", async ({
@@ -234,11 +283,10 @@ test.describe("Forgot password flow (no conflict)", () => {
   test("Létező felhasználó elfelejtett jelszavának cseréje után azonnal beenged", async ({
     page,
   }) => {
+    const user = await createFreshUser(page, "fp_clean");
+
     await page.context().clearCookies();
     await page.goto(BASE_URL, { waitUntil: "networkidle" });
-
-    const existingUsername = "player_1796665938044";
-    const newPassword = "Auth2026";
 
     // 1. AuthModal megnyitása
     const loginOrSaveBtn = page.getByRole("button", {
@@ -250,17 +298,17 @@ test.describe("Forgot password flow (no conflict)", () => {
     // 2. Azonosító kitöltése és 'Forgot password?' indítása
     await page
       .getByRole("textbox", { name: /email or user name/i })
-      .fill(existingUsername);
+      .fill(user.username);
     await page.getByText(/forgot password\?/i).click();
 
     // 3. Új jelszó mezők kitöltése és megerősítése
     await page
       .getByRole("textbox", { name: /^new password$/i })
-      .fill(newPassword);
+      .fill(user.resetPassword);
     const reenterInput = page.getByRole("textbox", {
       name: /re-enter new password/i,
     });
-    await reenterInput.fill(newPassword);
+    await reenterInput.fill(user.resetPassword);
 
     // Ha a jelszócsere külön API végpontra megy, érdemes megvárni a válaszát
     const resetResponsePromise = page.waitForResponse(
@@ -277,7 +325,7 @@ test.describe("Forgot password flow (no conflict)", () => {
     // 4. Konfliktus nélkül bezárul a modál, és már bent is van a profil linkkel
     await expect(page.locator(".auth-card")).toBeHidden();
 
-    const expectedPrefix = existingUsername.slice(0, 12);
+    const expectedPrefix = user.username.slice(0, 12);
     const profileLink = page.getByRole("link", {
       name: new RegExp(expectedPrefix, "i"),
     });
@@ -290,11 +338,10 @@ test.describe("Login with CONFLICT and decision ('No')", () => {
   test("Aktív vendégállapot melletti bejelentkezés CONFLICT-ot dob, és a 'No' döntés után a megfelelő állapottal enged tovább", async ({
     page,
   }) => {
+    const user = await createFreshUser(page, "lc_no");
+
     await page.context().clearCookies();
     await page.goto(BASE_URL, { waitUntil: "networkidle" });
-
-    const existingUsername = "player_1796665938044";
-    const existingPassword = "Auth2026";
 
     // 1. Vendég session + nem-alapállapot létrehozása (tét + kör indítás + opcionális Stand)
     await page.getByRole("button", { name: /^no, thanks$/i }).click();
@@ -311,9 +358,9 @@ test.describe("Login with CONFLICT and decision ('No')", () => {
     // 3. Bejelentkezés beküldése a létező fiókkal
     await page
       .getByRole("textbox", { name: /email or user name/i })
-      .fill(existingUsername);
+      .fill(user.username);
     const passwordInput = page.getByRole("textbox", { name: /^password$/i });
-    await passwordInput.fill(existingPassword);
+    await passwordInput.fill(user.initialPassword);
 
     const loginResponsePromise = page.waitForResponse(
       (res) =>
@@ -349,7 +396,7 @@ test.describe("Login with CONFLICT and decision ('No')", () => {
     // 5. Döntés utáni nézet/állapot ellenőrzése
     await expect(page.locator(".auth-card")).toBeHidden();
 
-    const expectedPrefix = existingUsername.slice(0, 12);
+    const expectedPrefix = user.username.slice(0, 12);
     await expect(
       page.getByRole("link", { name: new RegExp(expectedPrefix, "i") }),
     ).toBeVisible();
@@ -376,11 +423,10 @@ test.describe("Login with CONFLICT and decision ('Yes')", () => {
   test("Aktív vendégállapot melletti bejelentkezés CONFLICT-ot dob, és a 'Yes' döntés után a szerverválasz szerinti állapottal enged tovább", async ({
     page,
   }) => {
+    const user = await createFreshUser(page, "lc_yes");
+
     await page.context().clearCookies();
     await page.goto(BASE_URL, { waitUntil: "networkidle" });
-
-    const existingUsername = "player_1796665938044";
-    const existingPassword = "Auth2026";
 
     // 1. Vendég session + nem-alapállapot létrehozása (tét + kör indítás + Stand)
     await page.getByRole("button", { name: /^no, thanks$/i }).click();
@@ -397,9 +443,9 @@ test.describe("Login with CONFLICT and decision ('Yes')", () => {
     // 3. Bejelentkezés beküldése a létező fiókkal
     await page
       .getByRole("textbox", { name: /email or user name/i })
-      .fill(existingUsername);
+      .fill(user.username);
     const passwordInput = page.getByRole("textbox", { name: /^password$/i });
-    await passwordInput.fill(existingPassword);
+    await passwordInput.fill(user.initialPassword);
 
     const loginResponsePromise = page.waitForResponse(
       (res) =>
@@ -431,7 +477,7 @@ test.describe("Login with CONFLICT and decision ('Yes')", () => {
     // 5. Döntés utáni nézet/állapot ellenőrzése a szerverválasz alapján
     await expect(page.locator(".auth-card")).toBeHidden();
 
-    const expectedPrefix = existingUsername.slice(0, 12);
+    const expectedPrefix = user.username.slice(0, 12);
     await expect(
       page.getByRole("link", { name: new RegExp(expectedPrefix, "i") }),
     ).toBeVisible();
@@ -471,11 +517,10 @@ test.describe("Forgot password with CONFLICT and decision ('No')", () => {
   test("Aktív vendégállapot melletti jelszó-visszaállítás CONFLICT-ot dob, és a 'No' döntés után a régi állapottal enged tovább", async ({
     page,
   }) => {
+    const user = await createFreshUser(page, "fpc_no");
+
     await page.context().clearCookies();
     await page.goto(BASE_URL, { waitUntil: "networkidle" });
-
-    const existingUsername = "player_1796665938044";
-    const newPassword = "Auth2026";
 
     // 1. Vendég session + nem-alapállapot létrehozása (tét + kör indítás + Stand)
     await page.getByRole("button", { name: /^no, thanks$/i }).click();
@@ -490,7 +535,7 @@ test.describe("Forgot password with CONFLICT and decision ('No')", () => {
     await page.getByRole("link", { name: /log in \/ sign up/i }).click();
     await page
       .getByRole("textbox", { name: /email or user name/i })
-      .fill(existingUsername);
+      .fill(user.username);
     await page.getByText(/forgot password\?/i).click();
 
     // 3. Új jelszó megadása és beküldése -> CONFLICT válasz várása
@@ -498,12 +543,12 @@ test.describe("Forgot password with CONFLICT and decision ('No')", () => {
       name: /^new password$/i,
       exact: true,
     });
-    await newPasswordInput.fill(newPassword);
+    await newPasswordInput.fill(user.resetPassword);
 
     const reenterPasswordInput = page.getByRole("textbox", {
       name: /re-enter new password/i,
     });
-    await reenterPasswordInput.fill(newPassword);
+    await reenterPasswordInput.fill(user.resetPassword);
 
     const resetResponsePromise = page.waitForResponse(
       (res) => res.request().method() === "POST" && res.status() === 200,
@@ -538,7 +583,7 @@ test.describe("Forgot password with CONFLICT and decision ('No')", () => {
     // 5. Döntés utáni nézet/állapot ellenőrzése
     await expect(page.locator(".auth-card")).toBeHidden();
 
-    const expectedPrefix = existingUsername.slice(0, 12);
+    const expectedPrefix = user.username.slice(0, 12);
     await expect(
       page.getByRole("link", { name: new RegExp(expectedPrefix, "i") }),
     ).toBeVisible();
@@ -562,11 +607,10 @@ test.describe("Forgot password with CONFLICT and decision ('Yes')", () => {
   test("Aktív vendégállapot melletti jelszó-visszaállítás CONFLICT-ot dob, és a 'Yes' döntés után a szerverválasz szerinti állapottal enged tovább", async ({
     page,
   }) => {
+    const user = await createFreshUser(page, "fpc_yes");
+
     await page.context().clearCookies();
     await page.goto(BASE_URL, { waitUntil: "networkidle" });
-
-    const existingUsername = "player_1796665938044";
-    const newPassword = "Auth2026";
 
     // 1. Vendég session + nem-alapállapot létrehozása (tét + kör indítás + Stand)
     await page.getByRole("button", { name: /^no, thanks$/i }).click();
@@ -581,19 +625,19 @@ test.describe("Forgot password with CONFLICT and decision ('Yes')", () => {
     await page.getByRole("link", { name: /log in \/ sign up/i }).click();
     await page
       .getByRole("textbox", { name: /email or user name/i })
-      .fill(existingUsername);
+      .fill(user.username);
     await page.getByText(/forgot password\?/i).click();
 
     // 3. Új jelszó megadása és beküldése ('Confirm') -> CONFLICT válasz várása
     const resetForm = page.locator("form").filter({ hasText: /new password/i });
     const firstPasswordInput = resetForm.locator("#password");
-    await firstPasswordInput.fill(newPassword);
+    await firstPasswordInput.fill(user.resetPassword);
     await firstPasswordInput.press("Tab");
 
     const reenterPasswordInput = page.getByRole("textbox", {
       name: /re-enter new password/i,
     });
-    await reenterPasswordInput.fill(newPassword);
+    await reenterPasswordInput.fill(user.resetPassword);
 
     const resetResponsePromise = page.waitForResponse(
       (res) => res.request().method() === "POST" && res.status() === 200,
@@ -623,7 +667,7 @@ test.describe("Forgot password with CONFLICT and decision ('Yes')", () => {
     // 5. Döntés utáni nézet/állapot ellenőrzése a szerverválasz alapján
     await expect(page.locator(".auth-card")).toBeHidden();
 
-    const expectedPrefix = existingUsername.slice(0, 12);
+    const expectedPrefix = user.username.slice(0, 12);
     await expect(
       page.getByRole("link", { name: new RegExp(expectedPrefix, "i") }),
     ).toBeVisible();

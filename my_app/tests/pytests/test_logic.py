@@ -3,6 +3,11 @@ from my_app.backend.game import Game
 from my_app.backend.phase_state import PhaseState
 from my_app.backend.winner_state import WinnerState
 from my_app.backend.game_serializer import GameSerializer
+import pytest
+
+@pytest.fixture
+def game():
+    return Game()
 
 
 def run_diagnostics():
