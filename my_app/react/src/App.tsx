@@ -20,7 +20,6 @@ import Loading from "./components/Loading";
 import PlayButtons from "./components/PlayButtons";
 import PlayerDealer from "./components/PlayerDealer";
 import PlayerDealerMasked from "./components/PlayerDealerMasked";
-import RecoveryDec from "./components/RecoveryDec";
 import Restart from "./components/RestartGame";
 import SplitPlayButtons from "./components/SplitPlayButtons";
 import SplitPlayDisabledButtons from "./components/SplitPlayDisabledButtons";
@@ -45,8 +44,6 @@ function App() {
     handleForgotPasswordSubmit,
     handleHitRequest,
     handleInsRequest,
-    handleOnContinue,
-    handleOnStartNew,
     handlePlaceBet,
     handleRetakeBet,
     handleSkipAuth,
@@ -134,19 +131,6 @@ function App() {
                       onOpenAuth={() => setIsAuthOpen(true)}
                       onSkipAuth={() => handleSkipAuth()}
                       isAuthOpen={isAuthOpen}
-                      isWFSR={isWFSR}
-                    />
-                  </PageWrapper>
-                </div>
-              );
-            case "RECOVERY_DECISION":
-              return (
-                <div>
-                  <PageWrapper>
-                    <RecoveryDec
-                      gameState={gameState}
-                      onContinue={handleOnContinue}
-                      onStartNew={handleOnStartNew}
                       isWFSR={isWFSR}
                     />
                   </PageWrapper>

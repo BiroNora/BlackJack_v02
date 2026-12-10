@@ -1,6 +1,5 @@
 export type GameState =
   | "LOADING"
-  | "RECOVERY_DECISION"
   | "SHUFFLING"
   | "BETTING"
   | "INIT_GAME"
@@ -152,8 +151,6 @@ export type GameStateMachineHookResult = {
     token: string,
     password: string,
   ) => Promise<{ status: string } | void>;
-  handleOnContinue: () => void;
-  handleOnStartNew: () => void;
   handlePlaceBet: (amount: number) => Promise<void>;
   handleRetakeBet: () => void;
   handleStartGame: () => void;

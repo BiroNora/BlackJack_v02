@@ -4,7 +4,6 @@ import {
   addSplitPlayerToGame,
   addToPlayersListByStand,
   checkSessionAPI,
-  clearGameState,
   forceRestart,
   getShuffling,
   handleConflictAPI,
@@ -19,7 +18,6 @@ import {
   handleStandAndRewards,
   type HttpError,
   initializeSessionAPI,
-  recoverGameState,
   setLogin,
   setRegister,
   setBet,
@@ -558,36 +556,6 @@ export function useGameStateMachine(): GameStateMachineHookResult {
 
     transitionToState("BETTING" as GameState, { target_phase: "BETTING" });
   }, [transitionToState]);
-
-  const handleOnContinue = useCallback(() => {
-    executeAsyncAction(async () => {
-      const data = await handleApiAction(recoverGameState);
-
-      const response = extractGameStateData(data);
-      if (!response) return;
-      dispatch({
-        type: "SET_DECK_LEN",
-        payload: response.deck_len ?? null,
-      });
-
-      transitionToState(response?.target_phase as GameState, response);
-    });
-  }, [executeAsyncAction, handleApiAction, transitionToState]);
-
-  const handleOnStartNew = useCallback(() => {
-    executeAsyncAction(async () => {
-      // 1. Meghívjuk az API-t a diplomata (handleApiAction) segítségével
-      // Ha hiba van, a throw miatt itt megáll, és az executeAsyncAction catch ága vált ERROR-ra
-      const data = await handleApiAction(clearGameState);
-
-      // 2. Feldolgozzuk az adatot (itt már biztosan van data, különben throw történt volna)
-      const response = extractGameStateData(data);
-      if (!response) return;
-
-      // 4. Átlépünk az új fázisba (SHUFFLING vagy BETTING a szerver döntése alapján)
-      transitionToState(response?.target_phase as GameState, response);
-    });
-  }, [executeAsyncAction, handleApiAction, transitionToState]);
 
   const handlePlaceBet = useCallback(
     async (amount: number) => {
@@ -1419,8 +1387,6 @@ export function useGameStateMachine(): GameStateMachineHookResult {
     handleForgotPasswordSubmit,
     handleHitRequest,
     handleInsRequest,
-    handleOnContinue,
-    handleOnStartNew,
     handlePlaceBet,
     handleRetakeBet,
     handleSkipAuth,
